@@ -266,7 +266,7 @@ th{color:var(--sub);font-weight:600}
   <div class="bb-spin"></div><div id="bbTitle">解析中…</div><div id="bbStep"></div>
   <div class="bb-bar"><div id="bbBar"></div></div><div id="bbPct">0%</div>
   <div class="bb-steps"><span data-k="0">①動画を読む</span><span data-k="1">②ボールを探す</span><span data-k="2">③ヘッドを追う</span><span data-k="3">④結果を出す</span></div>
-  <div class="bb-note">このタブを開いたまま、お待ちください（1〜2分ほど）</div></div></div>
+  <div class="bb-note">このタブを開いたまま、お待ちください（1〜2分ほど。スマホでは数分かかることがあります）。<br><b>スマホは画面を消したり、ほかのアプリに切り替えたりしないでください</b>（動画の読み取りが止まります）</div></div></div>
 <div id="doneBox" hidden role="status" aria-live="polite"><b id="doneMsg">✅ 解析が完了しました</b><button id="bSeeRes">結果を見る ↓</button><button class="x" id="bDoneX" aria-label="閉じる">×</button></div>
 
 
@@ -408,7 +408,13 @@ function setProg(p){$('prog').style.width=(clamp(p,0,1)*100).toFixed(1)+'%';
   if(!$('busyBox').hidden){ const q=clamp((S.progBase||0)+(S.progScale==null?1:S.progScale)*clamp(p,0,1),0,1), pc=Math.round(q*100);
     if(pc>=(S.progShown||0)){ S.progShown=pc; $('bbBar').style.width=pc+'%'; $('bbPct').textContent=pc+'%'; document.title=`${ballTag()?ballTag()+' ':''}${pc}% 解析中 - パター ストローク分析`; } } }
 // 解析中の大きな表示と、終わった時の知らせ
-function showBusy(on,title){ $('busyBox').hidden=!on; if(on){ $('doneBox').hidden=true; S.progShown=0; $('bbTitle').textContent=title||'解析中…'; $('bbBar').style.width='0%'; $('bbPct').textContent='0%'; $('bbStep').textContent='';
+let wakeLock=null;
+async function keepAwake(on){
+  try{ if(on){ if(!wakeLock&&navigator.wakeLock){ wakeLock=await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release',()=>{ wakeLock=null; }); } }
+    else if(wakeLock){ await wakeLock.release(); wakeLock=null; } }catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible'&&S.busy){ keepAwake(true); if(vid.paused&&!vid.ended&&S.capturing) vid.play().catch(()=>{}); } });
+function showBusy(on,title){ keepAwake(on); $('busyBox').hidden=!on; if(on){ $('doneBox').hidden=true; S.progShown=0; $('bbTitle').textContent=title||'解析中…'; $('bbBar').style.width='0%'; $('bbPct').textContent='0%'; $('bbStep').textContent='';
     document.querySelectorAll('.bb-steps span').forEach(e=>e.className=''); } else document.title='パター ストローク分析'; }
 function showDone(ok,msg){ showBusy(false); const b=$('doneBox'); b.hidden=false; b.classList.toggle('err',!ok); $('doneMsg').textContent=msg||(ok?'✅ 解析が完了しました':'⚠ 解析できませんでした');
   $('bSeeRes').hidden=!ok; document.title=(ok?'✅ 完了':'⚠ エラー')+' - パター ストローク分析';
@@ -480,9 +486,10 @@ function seekTo(t){
   return new Promise(res=>{
     t=clamp(t,0,Math.max(0,S.dur-1e-3));
     if(Math.abs(vid.currentTime-t)<1e-6 && vid.readyState>=2){res();return;}
-    const on=()=>{vid.removeEventListener('seeked',on);res();};
+    let ok=false; const on=()=>{ if(ok) return; ok=true; vid.removeEventListener('seeked',on); res(); };
     vid.addEventListener('seeked',on);
     vid.currentTime=t;
+    setTimeout(on,4000); // スマホで画面が消えた時などに「シーク完了」が来ないことがある
   });
 }
 let seekBusy=false, seekPending=null;
@@ -882,7 +889,7 @@ async function captureFrames(opt){
   const T0=opt&&opt.t0!=null?opt.t0:S.tStart, T1=opt&&opt.t1!=null?opt.t1:S.tEnd, LBL=opt&&opt.label||'フレーム抽出中', PS=opt&&opt.progSpan!=null?opt.progSpan:0.5;
   const nEst=(T1-T0)*S.fps*1.05+10;
   const sMem=Math.sqrt(260e6/(nEst*S.vw*S.vh));
-  const s=opt&&opt.width?Math.min(1,opt.width/S.vw):Math.min(1, 40/len(sub(st.ballA,st.ballB)), sMem);
+  const s=opt&&opt.width?Math.min(1,opt.width/S.vw,Math.max(0.12,Math.sqrt(260e6/(nEst*S.vw*S.vh)))):Math.min(1, 40/len(sub(st.ballA,st.ballB)), sMem);
   const W=Math.max(16,Math.round(S.vw*s)), H=Math.max(16,Math.round(S.vh*s));
   const sx=W/S.vw;
   const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
@@ -894,7 +901,7 @@ async function captureFrames(opt){
     return g;
   };
   const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
-  let mt=[],gray=[];
+  let mt=[],gray=[]; S.capturing=true;
   if(hasRVFC){
     let rate=clamp(24/S.fps,0.0625,1);
     // 取りこぼしは後でシークして補う（遅い速度での読み直しは時間がかかりすぎるので、全体の読み取りでは1回だけ）
@@ -917,6 +924,14 @@ async function captureFrames(opt){
         vid.requestVideoFrameCallback(cb);
         vid.playbackRate=rate; vid.play().catch(fin);
         setTimeout(()=>{ if(mt.length<2) fin(); },2500); // フレーム通知が来ない環境 → シーク方式へ
+        // スマホで画面が消えた・別のアプリに切り替えた時は、再生が止まってコマが来なくなる。
+        // 1.5秒来なければ再生し直し、6秒来なければここで打ち切って、残りは下でシークして読む
+        let lastN=0, lastT=performance.now();
+        const wd=setInterval(()=>{ if(done){ clearInterval(wd); return; }
+          if(mt.length!==lastN){ lastN=mt.length; lastT=performance.now(); return; }
+          const idle=performance.now()-lastT;
+          if(idle>6000){ clearInterval(wd); fin(); }
+          else if(idle>1500&&vid.paused){ vid.playbackRate=rate; vid.play().catch(()=>{}); vid.requestVideoFrameCallback(cb); } },500);
       });
       if(mt.length<2) break;
       // 取りこぼしチェック
@@ -956,7 +971,7 @@ async function captureFrames(opt){
     if(keepG.length){ const a=keepG[keepG.length-1], b=gray[i]; let same=true; for(let j=0;j<a.length;j+=97){ if(a[j]!==b[j]){same=false;break;} } if(same) continue; }
     keepMt.push(mt[i]); keepG.push(gray[i]);
   }
-  mt=keepMt; gray=keepG;
+  mt=keepMt; gray=keepG; S.capturing=false;
   let gaps=0; for(let i=1;i<mt.length;i++) if(mt[i]-mt[i-1]>1.5/S.fps) gaps++;
   return {mt,gray,W,H,s:sx,n:mt.length,gaps};
 }
