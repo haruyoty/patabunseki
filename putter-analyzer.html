@@ -291,7 +291,7 @@ th{color:var(--sub);font-weight:600}
     <div class="card" id="cardHit"><h2>フェースのどこに当たったか</h2><div class="ill" id="cHit"></div>
       <div class="legend"><span>ターゲット側からフェースを見た図</span><span>物差しの緑＝芯から±3mm、黄＝±6mm</span></div></div>
     <div class="card" id="cardTraj"><h2>ヘッドの軌道（真上から見た図）</h2><div class="ill" id="cTraj"></div>
-      <div class="legend"><span>あなたの目線で上から見た図（体が手前）</span><span><i style="background:#cfe0ff"></i>バックスイング</span><span><i style="background:#ffb35c"></i>ダウンスイング</span><span><i style="background:#7cf0b0"></i>フォロー</span><span id="trajScale"></span></div></div>
+      <div class="legend"><span id="trajView">あなたの目線で上から見た図（体が手前）</span><span><i style="background:#cfe0ff"></i>バックスイング</span><span><i style="background:#ffb35c"></i>ダウンスイング</span><span><i style="background:#7cf0b0"></i>フォロー</span><span id="trajScale"></span></div></div>
   </div>
 
   <div class="card" style="margin-top:12px"><h2>予想される転がる距離</h2>
@@ -1380,7 +1380,8 @@ async function trackArcFace(F,b0,Dp,c0,rh,iImp){
   const blur=(D,rx,ry)=>{ const I=new Float64Array((W+1)*(H+1)), o=new Float32Array(W*H); for(let y=0;y<H;y++){ let s=0; for(let x=0;x<W;x++){ s+=D[y*W+x]; I[(y+1)*(W+1)+x+1]=I[y*(W+1)+x+1]+s; } }
     for(let y=0;y<H;y++) for(let x=0;x<W;x++){ const xa=Math.max(0,x-rx), xb=Math.min(W,x+rx+1), ya=Math.max(0,y-ry), yb=Math.min(H,y+ry+1); o[y*W+x]=(I[yb*(W+1)+xb]-I[ya*(W+1)+xb]-I[yb*(W+1)+xa]+I[ya*(W+1)+xa])/((2*rx+1)*(2*ry+1)); } return o; };
   const bw=Math.max(2,Math.round(0.5*Db)), bh=Math.max(1,Math.round(0.22*Db)), up=Math.round(0.6*Db), dn=Math.round(0.75*Db), maps=[];
-  for(let i=0;i<n;i++){ const D=new Float32Array(W*H), g=G[i]; for(let y=0;y<H;y++) for(let x=0;x<W;x++){ const p=y*W+x; D[p]=(i<=iImp&&inBall(x,y,0.62))?0:clamp((g[p]-bg[p])/50,0,1); }
+  const Ds=[];
+  for(let i=0;i<n;i++){ const D=new Float32Array(W*H), g=G[i], D8=new Uint8Array(W*H); for(let y=0;y<H;y++) for(let x=0;x<W;x++){ const p=y*W+x; D[p]=(i<=iImp&&inBall(x,y,0.62))?0:clamp((g[p]-bg[p])/50,0,1); D8[p]=Math.round(D[p]*255); } Ds.push(D8);
     const A=blur(D,bw,bh), N=blur(D,Math.max(1,Math.round(0.15*Db)),Math.max(1,Math.round(0.3*Db))), M=new Float32Array(W*H);
     // ヘッドの箱の明るさ ＋ すぐ上にネックがある − すぐ下にも明るい物がある（ネックや靴の時）
     for(let y=0;y<H;y++) for(let x=0;x<W;x++) M[y*W+x]=A[y*W+x]+(y-up>=0?0.35*N[(y-up)*W+x]:0)-(y+dn<H?0.5*N[(y+dn)*W+x]:0);
@@ -1406,10 +1407,25 @@ async function trackArcFace(F,b0,Dp,c0,rh,iImp){
   for(const c1 of [0.02,0.035,0.05,0.08]) for(const c2 of [0,0.01,0.02,0.035]) for(const b of [0,0.15,0.3]){ const P=prof(c1,c2,b), z=run(P); if(!best||z.s>best.s) best={...z,P,c1,c2,b};
     if(++c%3===0){ setProg(0.65+0.25*c/48); setStatus(`ヘッドの道すじを計算中… ${Math.round(c/48*100)}%`); await sleep(0); } }
   // 画素より細かく
-  const d=[], sc=[], out=[];
+  const d=[], sc=[], out=[], bots=[];
   for(let i=0;i<n;i++){ const R=best.P[i], k=best.o[i]+ex; let kk=k; for(let j=k-2;j<=k+2;j++) if(j>0&&j<m-1&&R[j]>R[kk]) kk=j;
     let x=kk-ex; if(kk>0&&kk<m-1){ const w=parab(R[kk-1],R[kk],R[kk+1]); if(isFinite(w)) x+=clamp(w,-0.5,0.5); }
-    out.push(x<-0.2*Db||x>W-1+0.2*Db); x=clamp(x,0,W-1); d.push({x:x/q-c0.x,y:yOf(x,best.c1,best.c2,best.b)/q-c0.y}); sc.push(R[kk]); }
+    const off=x<-0.2*Db||x>W-1+0.2*Db; out.push(off); x=clamp(x,0,W-1);
+    // 高さ：弧の上下でヘッドの枠が一番合う所を、画素より細かく探す（正面からはヘッドの浮きが真横から見える）
+    const yc=yOf(x,best.c1,best.c2,best.b);
+    // ヘッドの下の縁（ソール）の高さ：ヘッドの幅の列で「明るい行」の一番下。ブレは横に伸びるだけなので下の縁は崩れにくい
+    let bot=null;
+    if(!off){ const D=Ds[i], xa=Math.max(0,Math.round(x-0.35*Db)), xb=Math.min(W-1,Math.round(x+0.35*Db)), ya=Math.max(0,Math.round(yc-y0-1.0*Db)), yb=Math.min(H-1,Math.round(yc-y0+0.8*Db)), pr=[];
+      for(let y=ya;y<=yb;y++){ let t=0; for(let xx=xa;xx<=xb;xx++) t+=D[y*W+xx]; pr.push(t/(xb-xa+1)/255); }
+      const mx=Math.max(...pr); if(mx>0.3){ const th=0.5*mx; let k=pr.length-1; while(k>0&&pr[k]<th) k--; if(k<pr.length-1){ const f=(pr[k]-th)/Math.max(1e-6,pr[k]-pr[k+1]); bot=ya+k+clamp(f,0,1)+y0; } } }
+    bots.push(bot); d.push({x:x/q-c0.x,y:yc/q-c0.y}); sc.push(R[kk]); }
+  // 前後のコマから急に飛んだ値（ボールやその影の下の縁を拾った時）は使わない
+  { const raw=bots.slice(); for(let i=0;i<n;i++){ if(raw[i]==null) continue; const nb=[]; for(let j=i-3;j<=i+3;j++) if(j!==i&&j>=0&&j<n&&raw[j]!=null) nb.push(raw[j]); if(nb.length<2) continue; nb.sort((a,b)=>a-b); const md=nb[nb.length>>1]; if(Math.abs(raw[i]-md)>0.15*Db) bots[i]=null; } }
+  // 浮き（mm、＋＝上）：アドレスで止まっている間の下の縁を基準に
+  const b0s=bots.slice(0,Math.max(3,Math.min(10,iImp-10))).filter(v=>v!=null).sort((a,b)=>a-b); let bRef=b0s.length?b0s[b0s.length>>1]:null;
+  // アドレスではヘッドの影も「下の縁」に入りやすい。打つ前後で一番低い所（ほぼ床すれすれ）の方が高ければ、そちらを床とする
+  { const w=bots.slice(Math.max(0,iImp-8),Math.min(n,iImp+5)).filter(v=>v!=null).sort((a,b)=>a-b); if(w.length>=4){ const lo=w[Math.floor(w.length*0.85)]; if(bRef==null||lo<bRef) bRef=lo; } }
+  const liftMM=bots.map(v=>v==null||bRef==null?null:(bRef-v)*BALL_MM/Db);
   // ボールの転がる速さ：打った後、目標側に新しく現れた明るい塊のうち一番先にあるもの
   const bp=[], r0=Math.max(1,Math.round(0.3*Db)), yb=Math.round(by-y0);
   for(let i=iImp;i<Math.min(n,iImp+Math.ceil(0.3*fps));i++){
@@ -1423,7 +1439,7 @@ async function trackArcFace(F,b0,Dp,c0,rh,iImp){
     const ok=bp.filter(p=>p.len<1.5*lm).map(p=>({x:p.x,t:(F.mt[p.i]-F.mt[0])/slow}));
     if(ok.length>=2){ const mt=ok.reduce((a,z)=>a+z.t,0)/ok.length, mx=ok.reduce((a,z)=>a+z.x,0)/ok.length; let A=0,B=0; ok.forEach(z=>{ A+=(z.t-mt)*(z.x-mx); B+=(z.t-mt)**2; });
       const v=rh*A/B*BALL_MM/Db; if(v>150&&v<8000) ballMeas=v; } }
-  return {d,sc,out,ballMeas,bp,fit:best.s,c:[best.c1,best.c2,best.b]};
+  return {d,sc,out,ballMeas,bp,fit:best.s,c:[best.c1,best.c2,best.b],liftMM,botsFull:bots.map(v=>v==null?null:Math.round(v/q))};
 }
 async function runTrackingGlobal(){
   const F=S.frames, st=S.setup, s=F.s, mode=curMode();
@@ -1449,8 +1465,8 @@ async function runTrackingGlobal(){
     { // 30〜60fpsの動画は、明るいヘッドの弧を追う方法（trackArcFace）。スロー撮影と、その方法が合わない時（暗いヘッドなど）は今までの方法
       const tA=S.autoBusy&&S.autoInfo?S.autoInfo.impact:null; let ii=iB; if(tA!=null){ ii=0; for(let i=0;i<F.n;i++) if(Math.abs(F.mt[i]-tA)<Math.abs(F.mt[ii]-tA)) ii=i; }
       if(fpsReal<100&&ii>8&&ii<F.n-6){ const A=await trackArcFace(F,b0,Dp,c0,u.x>=0?1:-1,ii);
-        S.arcInfo={fit:A.fit,c:A.c,bp:A.bp,ballMeas:A.ballMeas};
-        if(A.fit>=0.3){ const no=A.sc.map(v=>v<0.12); S.track={heel:A.d.map(d=>add(heel,d)),toe:A.d.map(d=>add(toe,d)),hs:A.sc,ts:A.sc,hl:no,tl:no,ball:tb.xs,bs:tb.sc,arc:true,out:A.out,ballMeas:A.ballMeas}; return; } } }
+        S.arcInfo={fit:A.fit,c:A.c,bp:A.bp,ballMeas:A.ballMeas,bots:A.botsFull};
+        if(A.fit>=0.3){ const no=A.sc.map(v=>v<0.12); S.track={heel:A.d.map(d=>add(heel,d)),toe:A.d.map(d=>add(toe,d)),hs:A.sc,ts:A.sc,hl:no,tl:no,ball:tb.xs,bs:tb.sc,arc:true,out:A.out,ballMeas:A.ballMeas,liftMM:A.liftMM}; return; } } }
     // 終了コマはヘッドが止まっている所なので、強く守らせる（フォロー中に追跡が外れても、最後はここに戻る）
     if(fin){ const sF=dot(sub(fin,c0),u); anchors.push({i:F.n-1,lo:sF-Dp*0.5,hi:sF+Dp*0.5,w:8},{i:F.n-2,lo:sF-Dp*0.8,hi:sF+Dp*0.8,w:4}); }
     const r=await trackAlongLine(F,c0,u,hw,hh,b0,Dp/2,2600/fpsReal*pxPerMm,6000/(fpsReal*fpsReal)*pxPerMm,'ヘッド',0.5,0.45,anchors,fin);
@@ -1679,6 +1695,7 @@ function analyze(){
     }
   }
   let tImp, ballSpeed=null, impBy='ball';
+  let ballFitOK=false;
   if(iImp>0){
     let vb=null;
     if(bd[iImp+1]!=null){ vb=(bd[iImp+1]-bd[iImp])/(t[iImp+1]-t[iImp]); if(bd[iImp+2]!=null) vb=(bd[iImp+2]-bd[iImp])/(t[iImp+2]-t[iImp]); }
@@ -1686,6 +1703,11 @@ function analyze(){
       const j=bd[iImp+2]!=null?iImp+2:iImp+1;
       ballSpeed=G?(bd[j]-bd[iImp])/(t[j]-t[iImp]):len(sub(P(mul(ball[j],1/s)),P(mul(ball[iImp],1/s))))/(t[j]-t[iImp]); }
     else tImp=(t[iImp-1]+t[iImp])/2;
+    // 後方から：2コマだけだと見かけの大きさの揺れで大きくずれるので、打った後の数コマにまっすぐ当てはめる
+    if(G){ const P2=[]; for(let i=iImp;i<Math.min(n,iImp+8);i++) if(bd[i]!=null) P2.push([t[i],bd[i]]);
+      if(P2.length>=4){ const mt=P2.reduce((a,p)=>a+p[0],0)/P2.length, mb=P2.reduce((a,p)=>a+p[1],0)/P2.length; let sxy=0,sxx=0; for(const [a,b] of P2){ sxy+=(a-mt)*(b-mb); sxx+=(a-mt)**2; } const v=sxx>0?sxy/sxx:NaN; let syy=0; for(const p of P2) syy+=(p[1]-mb)**2; const r2=syy>0?sxy*sxy/(sxx*syy):0;
+        let up=0; for(let k=1;k<P2.length;k++) if(P2[k][1]>P2[k-1][1]) up++;
+        if(isFinite(v)&&v>0) ballSpeed=v; ballFitOK=isFinite(v)&&v>600&&v<5000&&r2>0.9&&up>=P2.length-2; } }
   }
   // --- トップ ---
   let iTop;
@@ -1860,21 +1882,24 @@ function analyze(){
   // インパクトでヘッドが地面から何mm浮いていたか（床置きの撮影だけ）。
   // ボールはいつも中心の高さ（約21mm）でフェースに当たるので、浮いた分だけフェースの下の方で当たる。
   r.liftImp=null; r.contactH=null;
-  if((mode==='face'&&!Tk.arc)||G){ // 弧で追った時はヘッドの細かい高さを測っていないので、入射角・上下の打点は出さない
+  if(mode==='face'||G){
     const cy=i=>(H[i].y+T[i].y)/2, c0y=(st.heel.y+st.toe.y)/2;
-    let lift;
-    if(mode==='face'){ const mmpx=BALL_MM/Dv; lift=t.map((_,i)=>-(cy(i)-cy(0))*mmpx); }
+    let lift, soleM=false;
+    if(mode==='face'&&Tk.liftMM&&Tk.liftMM.filter(v=>v!=null).length>n*0.6){ const L=Tk.liftMM.slice(); let last=null; for(let i=0;i<n;i++){ if(L[i]==null) L[i]=last; else last=L[i]; } last=null; for(let i=n-1;i>=0;i--){ if(L[i]==null) L[i]=last; else last=L[i]; } lift=L.map(v=>v==null?0:v); soleM=true; }
+    else if(mode==='face'){ const mmpx=BALL_MM/Dv; lift=t.map((_,i)=>-(cy(i)-cy(0))*mmpx); }
     else {
       // 地平線の高さ Vy：バックスイング中ヘッドは床すれすれを動く、として当てはめる（だめなら目標のクリック位置）
       let num=0,den=0; for(let i=0;i<n;i++){ if(t[i]<tStart||t[i]>tTop) continue; const a=1-Tk.k[i]; if(Math.abs(a)<0.05) continue; num+=a*(cy(i)-c0y*Tk.k[i]); den+=a*a; }
       const Vy=den>0.02?num/den:(S.trackV?S.trackV.y:st.target.y);
       lift=t.map((_,i)=>{ const k=Tk.k[i]; const vExp=Vy+(c0y-Vy)*k; return -(cy(i)-vExp)*(G.Zh0/k)/G.f; }); }
     // 高さのばらつき（バックスイング中はほぼ一定のはず）→ 入射角の確からしさに使う
-    { const v=[]; for(let i=0;i<n;i++) if(t[i]>=tStart&&t[i]<=tTop) v.push(lift[i]);
+    { const v=[]; for(let i=0;i<n;i++) if(mode==='face'?t[i]<tStart-0.05:(t[i]>=tStart&&t[i]<=tTop)) v.push(lift[i]);
       if(v.length>=4){ const m=v.reduce((a,b)=>a+b,0)/v.length; r.liftNoise=Math.sqrt(v.reduce((a,b)=>a+(b-m)**2,0)/(v.length-1)); } }
     const nA0=Math.max(1,Math.min(iStart+1,Math.round(0.1*fpsReal)));
-    const base=lift.slice(0,nA0).reduce((a,b)=>a+b,0)/nA0;
+    const base=soleM?0:lift.slice(0,nA0).reduce((a,b)=>a+b,0)/nA0; // ソールの下縁は床からの高さそのもの
     const ls=gsmooth(lift.map(v=>v-base),Math.max(1,sig));
+    // 正面（ソールの下縁）：止まっている間は揺れが小さすぎて当てにならないので、打つ前後の「なめらかな線からのずれ」をばらつきとする
+    if(soleM){ const v=[]; for(let i=0;i<n;i++) if(t[i]>=tTop&&t[i]<=tFin) v.push(lift[i]-ls[i]); if(v.length>=4) r.liftNoise=Math.max(0.5,Math.sqrt(v.reduce((a,b)=>a+b*b,0)/v.length)); }
     const li=interp(t,ls,tImp);
     if(isFinite(li)&&Math.abs(li)<20){ r.liftImp=li; r.contactH=BALL_MM/2-Math.max(0,li); r.lift=ls;
       // 入射角（アッパー／ダウンブロー）：インパクト前後のヘッドの高さを、目標方向の位置に対して2次式で当てはめた傾き
@@ -1902,7 +1927,9 @@ function analyze(){
   }
   if(G){ r.faceImp=faceEst; r.f2p=faceEst==null?null:faceEst-pathImp; r.faceAddr=r.faceTop=null; r.faceIsEst=true; r.distKnown=G.distKnown; }
   // 入射角は数度の差を見るもの。30〜60fpsではインパクト前後の高さが数コマしか写らず、±10°前後ずれるので出さない（実測 −18〜+11°）
-  if(r.attackImp!=null&&(fpsReal<100||!(r.attackErr>0)||r.attackErr>2.5||Math.abs(r.attackImp)>10)){ r.attackImp=null; r.attackErr=null; r.attackLowConf=false; }
+  // 正面から床に置いて撮った時は、ヘッドの下の縁が真横から見えるので、30〜60fpsでも「参考値（±）」として出す
+  if(mode==='face'&&r.attackImp!=null&&fpsReal<100&&Math.abs(r.attackImp)<=8&&r.attackErr!=null){ r.attackErr=Math.max(r.attackErr,90/fpsReal); r.attackLowConf=true; }
+  else if(r.attackImp!=null&&(fpsReal<100||!(r.attackErr>0)||r.attackErr>2.5||Math.abs(r.attackImp)>10)){ r.attackImp=null; r.attackErr=null; r.attackLowConf=false; }
   if(r.attackImp==null) r.flags=flags.filter(f=>!f.startsWith('入射角は'));
   if(r.contactH!=null&&(r.liftNoise==null||r.liftNoise>3)){ r.contactH=r.liftImp=null; } // 高さのばらつきが3mmより大きい時は上下の打点も出さない
   // 30〜60fpsでは最高速の時刻が±2コマずれる。インパクトの速さが最高速の85%以上なら「減速」とは言えないので、判定しない
@@ -1915,8 +1942,10 @@ function analyze(){
     if(headLen<60||headLen>160) why.push('ヘッドの大きさが合わない');
     if(!(LB>=40)||!(r.lenThru>=20)) why.push('振り幅がありえない');
     if(!(vImp>=0.6*vD)||!(vImp>0.5*vE&&vImp<2*vE)) why.push('速さのつじつまが合わない');
-    if(why.length){ r.trackBad=why; r.lenBack=r.lenThru=r.lenRatio=r.vImp=r.vPeak=r.vBack=r.peakOff=NaN; r.pathImp=r.faceImp=r.f2p=r.hitOff=r.startDir=r.contactH=r.liftImp=r.yTop=r.yFin=null; r.ballSpeed=null; r.ballMeas=null;
-      r.flags=[`この球はヘッドの追跡が乱れたため、リズム以外（振り幅・速さ・距離・軌道・打点・フェース）は「測れず」にしました（${why.join('・')}）。振り幅と距離は、正面からの撮影の方が正確に測れます。`,...r.flags]; } }
+    if(why.length){ r.trackBad=why; r.lenBack=r.lenThru=r.lenRatio=r.vImp=r.vPeak=r.vBack=r.peakOff=NaN; r.pathImp=r.faceImp=r.f2p=r.hitOff=r.startDir=r.contactH=r.liftImp=r.yTop=r.yFin=null;
+      // ボールの転がる速さはボールだけを見て測るので、ヘッドの追跡が乱れても使える（ありえる速さの時だけ）
+      const bOK=ballFitOK&&r.ballSpeed>600&&r.ballSpeed<5000; if(!bOK) r.ballSpeed=null; r.ballMeas=null; r.ballOnly=bOK;
+      r.flags=[`この球はヘッドの追跡が乱れたため、振り幅・ヘッドの速さ・軌道・打点・フェースは「測れず」にしました（${why.join('・')}）。リズム${bOK?'と、ボールの転がる速さから出した距離':''}は表示しています。振り幅は正面からの撮影の方が正確に測れます。`,...r.flags]; } }
   return r;
 }
 
@@ -2455,7 +2484,9 @@ function showResults(){
   const r=S.res; $('results').hidden=false;
   $('resName').textContent=`— ${S.name}`;
   const top=r.mode!=='face';
-  ['cardHit','cardFaceT'].forEach(id=>$(id).style.display=top?'':'none'); $('cardTraj').style.display='';
+  $('cardFaceT').style.display=top?'':'none'; $('cardHit').style.display=''; $('cardTraj').style.display='';
+  $('cardTraj').querySelector('h2').textContent=r.mode==='face'&&r.lift&&r.liftImp!=null&&!r.trackBad?'ヘッドの高さの動き（正面＝横から見た図）':'ヘッドの軌道（真上から見た図）';
+  $('trajView').textContent=r.mode==='face'&&r.lift&&r.liftImp!=null&&!r.trackBad?'カメラから見た横向きの図（高さは拡大）':'あなたの目線で上から見た図（体が手前）';
   if(r.mode==='behind') $('cardFaceT').style.display='none';
   $('bRetrack').hidden=isGlobalMode(r.mode);
   const M=[];
@@ -2498,7 +2529,7 @@ function showResults(){
   else if(r.tempo<1.7) D.push([tg,`リズムは ${f2(r.tempo)}:1。バックスイングが速いか、ダウンスイングが間延びしています。テークバックをゆったり上げて「イチ・ニ」の2:1を意識しましょう。`]);
   else D.push([tg,`リズムは ${f2(r.tempo)}:1。切り返しから打ちにいく（ダウンスイングが急ぐ）傾向です。トップから重力に任せるように下ろすと安定します。`]);
   D.push(['info',`始動からインパクトまで ${f0((r.tImp-r.tStart)*1000)}ms（バック ${f0(r.backTime*1000)}ms ／ ダウン ${f0(r.downTime*1000)}ms）。距離が変わってもこの時間が一定だと距離感が安定します。`]);
-  if(r.trackBad) D.push(['info','振り幅・速さ・距離・軌道・打点は、この球では測れませんでした。']);
+  if(r.trackBad) D.push(['info',r.ballOnly?'振り幅・ヘッドの速さ・軌道・打点は、この球では測れませんでした（距離はボールの転がる速さから出しています）。':'振り幅・速さ・距離・軌道・打点は、この球では測れませんでした。']);
   else if(lg==='good') D.push(['good',`振り幅はバック ${f0(r.lenBack)}mm／フォロー ${f0(r.lenThru)}mm（比 ${f2(r.lenRatio)}）。バランスの良いストロークです。`]);
   else if(r.lenRatio<0.9) D.push([lg,`フォロー（${f0(r.lenThru)}mm）がバックスイング（${f0(r.lenBack)}mm）より短めです。インパクトで止める・緩む打ち方になっていないか確認しましょう。`]);
   else D.push([lg,`バックスイング（${f0(r.lenBack)}mm）に対してフォロー（${f0(r.lenThru)}mm）が大きく、インパクトで押し込んでいる可能性があります。バックスイングを少し大きく取ると距離感が合いやすくなります。`]);
@@ -2591,7 +2622,7 @@ function drawCharts(){
 }
 function drawAllResults(){
   if(!S.res||$('results').hidden) return;
-  drawCharts(); drawTempo(); drawLen(); drawDial(); $('cAttack').innerHTML=ILL.attack({attack:S.res.attackImp,liftImp:S.res.liftImp,err:S.res.attackErr,lowConf:S.res.attackLowConf}); drawTraj(); if(S.res.mode!=='face'){ drawHit(); }
+  drawCharts(); drawTempo(); drawLen(); drawDial(); $('cAttack').innerHTML=ILL.attack({attack:S.res.attackImp,liftImp:S.res.liftImp,err:S.res.attackErr,lowConf:S.res.attackLowConf}); drawTraj(); drawHit();
 }
 function drawTempo(){ const r=S.res; $('cTempo').innerHTML=ILL.tempo(r); }
 // ===== イラスト（ILLUSTRATIONS BEGIN）：結果の数値から SVG の絵を作る。解析結果ページでも同じコードを使う =====
@@ -2676,7 +2707,15 @@ const ILL=(()=>{
     for(let m=Math.ceil(lo/10)*10;m<=hi;m+=10) s+=`<line x1="${X(m)}" y1="${ry+rh/2}" x2="${X(m)}" y2="${ry+rh/2+6}" stroke="#ffffff" stroke-width="1.5"/><text x="${X(m)}" y="${ry+rh/2+20}" text-anchor="middle" font-size="11" fill="#ffffff" ${FONT}>${m===0?'0':(m>0?'+':'')+m}</text>`;
     s+=pill(X(lo)-sgn*4,gy+80,'ヒール',{size:12,anchor:MR?'end':'start',fill:'#0b2414',op:.35,color:'#ffffff'})+pill(X(hi)+sgn*4,gy+80,'トウ',{size:12,anchor:MR?'start':'end',fill:'#0b2414',op:.35,color:'#ffffff'});
     s+=`<text x="${W/2}" y="${gy+80+4}" text-anchor="middle" font-size="11" fill="#ffffff" ${FONT}>芯からの距離（mm）</text>`;
-    if(!hits.length){ s+=pill(W/2,38,'この撮り方では打点は測れません',{size:16,fill:'#ffffff',color:'#5a6a60'}); return s+'</svg>'; }
+    if(!hits.length){
+      if(o.contactH!=null&&isFinite(o.contactH)){ // 正面から：上下（高さ）だけ測れる
+        const h=o.contactH, y=yOf(h), y1=yOf(h+5), y2=yOf(h-5), x1=Math.min(xh,W-xt), x2=Math.max(xt,W-xh);
+        s+=`<rect x="${x1}" y="${Math.min(y1,y2)}" width="${x2-x1}" height="${Math.abs(y2-y1)}" fill="${BAD}" opacity=".13"/><line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${BAD}" stroke-width="4" stroke-linecap="round"/>`;
+        const dv=h-fh/2, av=Math.abs(dv), cv=av<=3?GOOD:av<=6?WARN:BAD;
+        s+=pill(16,30,`上下：フェースの下から約${h.toFixed(0)}mmで当たっています`,{size:18,anchor:'start',fill:cv,color:'#ffffff',filter:id+'d'});
+        s+=`<rect x="12" y="52" width="${W-24}" height="48" rx="10" fill="#ffffff" fill-opacity=".85"/><text x="20" y="72" font-size="13" fill="#3d4d43" ${FONT}>赤い線＝当たった高さ（帯は誤差±5mmの目安）。芯＝真ん中${fh/2}mm${av<=3?'。ほぼ芯の高さです':av<=6?'。芯の近くです':dv<0?'。少し下（歯の近く）で当たっています':''}</text><text x="20" y="92" font-size="12" fill="#5a6a60" ${FONT}>左右（トウ・ヒール）は正面からは測れません。後方から撮ると測れます</text>`;
+        return s+'</svg>'; }
+      return sample(face({...o,hitOff:0,contactH:fh/2,hits:null}),'打点は、この撮り方では測れませんでした（芯を表示）','後方から撮ると左右、正面から床に置いて撮ると上下の打点が測れます'); }
     const avg=hits.reduce((a,h)=>a+h.v,0)/hits.length;
     const hs=hits.map(h=>h.h).filter(v=>v!=null&&isFinite(v)), hAvg=hs.length?hs.reduce((a,b)=>a+b,0)/hs.length:null;
     if(hits.length===1){
@@ -2732,7 +2771,7 @@ const ILL=(()=>{
     const id='il'+(uid++);
     { // 解析がずれた時（フィニッシュがアドレスより右・振り幅がほとんど無い・トップがアドレスより左）は、間違った絵を描かない
       const xt=o.x[o.iTop], xf=o.x[o.iFin];
-      if(!(xt<-20&&xf>10)) return na('ヘッドの軌道','この解析はずれているため、軌道を描けません',`トップ ${Math.round(-xt)}mm・フォロー ${Math.round(xf)}mm と測られました。「⚡ 自動で解析」をやり直してください`);
+      if(!(xt<-20&&xf>10)) return samplePath(o,'この解析はずれているため、軌道は測れませんでした（まっすぐの軌道を表示）','「⚡ 自動で解析」をやり直してください');
     }
     { // 追跡の細かいブレで、ヘッドが戻ったり揺れたりして見えないように整える
       const x=o.x.slice(), y=o.y, n0=x.length;
@@ -3005,6 +3044,7 @@ const ILL=(()=>{
     const id='il'+(uid++);
     const W=640,H=380, RH=o.rightHanded!==false, m=RH?-1:1, EX=3, cy=190, hx=RH?470:170, cupX=RH?54:W-54;
     const known=o.faceImp!=null&&isFinite(o.faceImp);
+    if(!known) return sample(faceDir({...o,faceImp:0,faceIsEst:false,pathImp:null}),o.mode==='face'?'フェースの向きは、正面からの撮影では測れません（理想のスクエアを表示）':'フェースの向きは、この動画では測れませんでした（理想のスクエアを表示）',o.mode==='face'?'飛球線の後ろにスマホを置いて撮ると測れます':'ヘッドの追跡が乱れたか、転がり出しが写っていませんでした');
     let s=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="インパクトのフェースの向きの図">${defs(id)}${grass(id,0,W,H)}`;
     // 外側（上）と体の側（下）
     s+=`<rect width="${W}" height="${cy}" fill="#ff9a3c" opacity=".08"/><rect y="${cy}" width="${W}" height="${H-cy}" fill="#4d86ff" opacity=".10"/>`;
@@ -3050,6 +3090,52 @@ const ILL=(()=>{
     }
     return s+'</svg>';
   }
+  // 見本の図：その球で測れなかった時も、図は必ず出す。見本だと分かるように薄くして、上に札を重ねる
+  function sample(svg,msg,sub){
+    const m=/viewBox="0 0 (\d+) (\d+)"/.exec(svg); if(!m) return svg; const W=+m[1],H=+m[2], id='il'+(uid++);
+    const cut=svg.lastIndexOf('</svg>');
+    const tag=`<rect width="${W}" height="${H}" fill="#ffffff" opacity=".42"/>`
+      +`<g transform="translate(${W-14},14) rotate(8)"><rect x="-74" y="0" width="74" height="30" rx="8" fill="#7d8a94"/><text x="-37" y="21" text-anchor="middle" font-size="17" font-weight="800" fill="#ffffff" ${FONT}>見本</text></g>`
+      +`<rect x="10" y="${H-58}" width="${W-20}" height="48" rx="10" fill="#ffffff" fill-opacity=".95" stroke="#c9d3cd"/>`
+      +`<text x="${W/2}" y="${H-38}" text-anchor="middle" font-size="13.5" font-weight="800" fill="#1d2a22" ${FONT}>${msg}</text>`
+      +`<text x="${W/2}" y="${H-19}" text-anchor="middle" font-size="11.5" fill="#5a6a60" ${FONT}>${sub||''}</text>`;
+    return svg.slice(0,cut)+tag+'</svg>';
+  }
+  // ⑨ 横から見たヘッドの高さ（正面からの撮影）：目標方向の位置に対する、ヘッドの下の縁の高さ。高さは拡大して描く
+  function side(o){
+    const id='il'+(uid++), W=640,H=330, gy=236, RH=o.rightHanded!==false;
+    const x=o.x, z=o.lift, n=x.length; let xmin=-60,xmax=60,zmax=4;
+    for(let i=0;i<n;i++){ if(!isFinite(x[i])||!isFinite(z[i])) continue; xmin=Math.min(xmin,x[i]); xmax=Math.max(xmax,x[i]); zmax=Math.max(zmax,z[i]); }
+    // 右打ちは目標が左。正面（目標と反対の体の前）から見ると、右打ちの目標は画面の左
+    const m=RH?1:-1, span=Math.max(-xmin,xmax)*1.12, sx=(W/2-40)/span, cx=W/2, X=v=>cx+m*v*sx;
+    const EZ=Math.max(1,Math.min(6,110/Math.max(4,zmax))), Z=v=>gy-12-Math.max(-3,v)*EZ;
+    let s=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="横から見たヘッドの高さの図">${defs(id)}<rect width="${W}" height="${H}" fill="url(#${id}k)"/>${grass(id,gy,W,H)}`;
+    // 高さの目盛り（mm）
+    for(let mm=0;mm<=zmax+1;mm+=(zmax>12?5:2)){ const y=Z(mm); s+=`<line x1="30" y1="${y}" x2="${W-30}" y2="${y}" stroke="#1d2a22" stroke-opacity="${mm===0?.4:.12}" stroke-width="1" ${mm?'stroke-dasharray="3 5"':''}/><text x="26" y="${y+4}" text-anchor="end" font-size="10" fill="#5a6a60" ${FONT}>${mm}</text>`; }
+    s+=`<text x="26" y="${Z(0)+18}" text-anchor="end" font-size="10" fill="#5a6a60" ${FONT}>mm</text>`;
+    s+=ball(id,X(0)+m*30,gy-19,19,.9);
+    // 通り道（区間で色分け）
+    const seg=(a,b,c,dash)=>{ let d=''; for(let i=a;i<=b;i++){ if(!isFinite(x[i])||!isFinite(z[i])) continue; d+=(d?' L':'M')+X(x[i]).toFixed(1)+','+Z(z[i]).toFixed(1); } return d?`<path d="${d}" fill="none" stroke="${c}" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" ${dash?`stroke-dasharray="${dash}"`:''}/>`:''; };
+    const iT=o.iTop, iI=o.iImp, iF=Math.min(n-1,o.iFin);
+    s+=seg(0,iT,'#4d86ff','8 6')+seg(iT,iI,'#f0b400')+seg(iI,iF,'#22a06b');
+    if(isFinite(x[iI])&&isFinite(z[iI])) s+=`<circle cx="${X(x[iI])}" cy="${Z(z[iI])}" r="7" fill="${BAD}" stroke="#ffffff" stroke-width="2.5"/>`;
+    const zi=o.liftImp, zT=isFinite(z[iT])?z[iT]:null, zF=isFinite(z[iF])?z[iF]:null;
+    s+=pill(16,30,`インパクトでヘッドは地面から約${Math.max(0,zi).toFixed(0)}mm`,{size:18,anchor:'start',fill:Math.max(0,zi)<=6?GOOD:WARN,color:'#ffffff',filter:id+'d'});
+    s+=`<text x="20" y="62" font-size="12.5" fill="#3d4d43" ${FONT}>正面から見たヘッドの下の縁の高さ。青＝バックスイング・黄＝ダウン・緑＝フォロー・赤＝インパクト（高さは${EZ.toFixed(EZ<2?1:0)}倍に拡大）</text>`;
+    s+=`<text x="20" y="80" font-size="12" fill="#5a6a60" ${FONT}>${zT!=null?`トップで約${Math.max(0,zT).toFixed(0)}mm`:''}${zF!=null?`・フォローの終わりで約${Math.max(0,zF).toFixed(0)}mm`:''}　低く長く動いていれば、地面すれすれの平らな線になります</text>`;
+    s+=pill(RH?W-16:16,H-22,RH?'目標 →':'← 目標',{size:12,anchor:RH?'end':'start',fill:'#0b2414',op:.4,color:'#ffffff'});
+    s+=pill(RH?16:W-16,H-22,'イン・アウトの軌道は後方から撮ると測れます',{size:11,anchor:RH?'start':'end',fill:'#ffffff',color:'#1d2a22'});
+    return s+'</svg>';
+  }
+  function samplePath(o,msg,sub){
+    const x=[],y=[],ph=[]; const B=110,T=125;
+    for(let i=0;i<8;i++){ x.push(0); ph.push('addr'); }
+    for(let i=1;i<=20;i++){ x.push(-B*(1-Math.cos(i/20*Math.PI))/2); ph.push('back'); }
+    for(let i=1;i<=10;i++){ x.push(-B+B*(1-Math.cos(i/10*Math.PI/2))); ph.push('down'); }
+    const iImp=x.length-1; for(let i=1;i<=14;i++){ x.push(T*Math.sin(i/14*Math.PI/2)); ph.push('thru'); }
+    for(let i=0;i<4;i++){ x.push(T); ph.push('fin'); } x.forEach(()=>y.push(0));
+    return sample(path({x,y,phase:ph,iImp,iTop:27,iFin:iImp+14,ballX:o.ballX,headLen:o.headLen||110,pathImp:0,faceImp:null,startDir:null,pathType:'ストレート',rightHanded:o.rightHanded,backTime:o.backTime,downTime:o.downTime,thruTime:o.thruTime}),msg,sub);
+  }
   // 測れない項目の札（図の代わり）
   function na(title,msg,sub){
     const W=600,H=170, id='il'+(uid++);
@@ -3063,7 +3149,7 @@ const ILL=(()=>{
     const id='il'+(uid++);
     const W=600,H=290, gy=210, known=o.attack!=null&&isFinite(o.attack);
     let s=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="入射角の図">${defs(id)}<rect width="${W}" height="${H}" fill="url(#${id}k)"/>${grass(id,gy,W,H)}`;
-    if(!known){ s+=pill(W/2,40,'この動画では入射角は測れません（スロー撮影 120fps以上が必要）',{size:15,fill:'#ffffff',color:'#5a6a60'}); return s+'</svg>'; }
+    if(!known) return sample(attack({...o,attack:1.5,err:null,lowConf:false,liftImp:null}),'入射角は、この動画では測れませんでした（理想の形を表示）','正面からスマホを床に置いて撮ると、ヘッドの高さが真横から見えて測れます');
     const a=o.attack, EXa=Math.min(4,30/Math.max(0.1,Math.abs(a))), cx=W*0.45; // 大きな角度は拡大を控えめに
     const lab=a>0.5?'アッパー':a<-0.5?'ダウンブロー':'レベル（水平）';
     const good=a>=0&&a<=3, col=good?GOOD:(a>=-1&&a<=5?WARN:BAD);
@@ -3117,7 +3203,7 @@ const ILL=(()=>{
       io.observe(sv);
     });
   }
-  return {face,path,length,distance,tempo,faceDir,attack,score,na,watch};
+  return {face,path,length,distance,tempo,faceDir,attack,score,na,watch,sample,side,samplePath};
 })();
 
 // ===== 判定・予想・総評（ツールと解析結果ページで共通） =====
@@ -3141,7 +3227,7 @@ const PUTT={
   },
   // 打ち出しの速さ：ヘッドスピード × 約1.65（芯を外すとエネルギーが伝わりにくい）
   ballSpeed(o){
-    if(o.trackBad) return null;
+    if(o.trackBad) return o.ballOnly&&o.ballSpeed>0?{v:o.ballSpeed/1000,src:'ボールが転がる速さを動画から計測（後方からの見かけの大きさで出した概算）',loss:1}:null;
     if(o.ballMeas>0) return {v:o.ballMeas/1000,src:'ボールが転がる速さを動画から直接計測',loss:1};
     if(!(o.vImp>0)) return null;
     const loss=o.hitOff!=null&&isFinite(o.hitOff)?Math.max(0.85,1-0.012*Math.abs(o.hitOff)):1;
@@ -3156,7 +3242,7 @@ const PUTT={
     const ok=v=>v!=null&&isFinite(v), B={};
     if(ok(o.tempo)&&!(o.tempo>=0.8&&o.tempo<=5&&(o.downTime==null||o.downTime>=0.1)&&(o.backTime==null||o.backTime>=0.2))) B.tempo='リズム（バック・ダウンの時間）';
     if(ok(o.lenRatio)&&!(o.lenRatio>0.2&&o.lenRatio<4&&(o.lenBack==null||o.lenBack>=20)&&(o.lenThru==null||o.lenThru>=10))) B.len='振り幅';
-    if(o.trackBad) B.len='振り幅・速さ・距離・軌道・打点';
+    if(o.trackBad) B.len=o.ballOnly?'振り幅・ヘッドの速さ・軌道・打点':'振り幅・速さ・距離・軌道・打点';
     if(ok(o.pathImp)&&Math.abs(o.pathImp)>20) B.path='軌道';
     if(ok(o.faceImp)&&Math.abs(o.faceImp)>15) B.face='フェースの向き';
     if(ok(o.hitOff)&&Math.abs(o.hitOff)>Math.max(20,(o.headLen||110)*0.45)) B.hit='打点';
@@ -3233,8 +3319,9 @@ const PUTT={
 };
 // ===== ILLUSTRATIONS END =====
 
-const NA_TRACK=t=>ILL.na(t,'この球はヘッドの追跡が乱れたため測れませんでした','まちがった図を出さないようにしています。振り幅は正面からの撮影が正確です');
-function drawLen(){ const r=S.res; $('cLen').innerHTML=r.trackBad?NA_TRACK('振り幅'):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime,note:r.mode==='behind'?'（後方撮影はフォローが長めに出ることがあります）':''}); }
+const NA_TRACK=(t,r)=>t==='振り幅'?ILL.sample(ILL.length({lenBack:110,lenThru:125,lenRatio:125/110,backTime:r&&r.backTime,downTime:r&&r.downTime,thruTime:r&&r.thruTime,note:'（見本）'}),'この球はヘッドの追跡が乱れたため、振り幅は測れませんでした（理想の 1：1.1 を表示）','時間（リズム）は測れています。振り幅は正面からの撮影が正確です')
+  :ILL.samplePath(r||{},'この球はヘッドの追跡が乱れたため、軌道は測れませんでした（まっすぐの軌道を表示）','振り幅と打点の高さは正面から、軌道は後方から撮ると測れます');
+function drawLen(){ const r=S.res; $('cLen').innerHTML=r.trackBad?NA_TRACK('振り幅',r):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime,note:r.mode==='behind'?'（後方撮影はフォローが長めに出ることがあります）':''}); }
 function drawTraj(){
   const r=S.res;
   $('cTraj').innerHTML=trajSVG(r);
@@ -3254,8 +3341,13 @@ function finishIndex(x,t,iImp){
   return iFin;
 }
 function trajSVG(r){
-  if(r.trackBad) return NA_TRACK('ヘッドの軌道');
-  if(r.mode==='face') return ILL.na('ヘッドの軌道','正面からの撮影では、ヘッドの軌道（イン・アウト）は測れません','後方から（飛球線の後ろにスマホを置いて）撮ると測れます');
+  if(r.trackBad) return NA_TRACK('ヘッドの軌道',r);
+  if(r.mode==='face'){ // 正面から：イン・アウトは見えないが、ヘッドの高さの動きは真横から見える
+    if(r.lift&&r.liftImp!=null){ let iImp=0; r.t.forEach((v,i)=>{ if(Math.abs(v-r.tImp)<Math.abs(r.t[iImp]-r.tImp)) iImp=i; });
+      const i0=Math.max(0,r.t.findIndex(t=>t>=r.tStart-0.05)); let iTop=i0; for(let i=i0;i<=iImp;i++) if(r.x[i]<r.x[iTop]) iTop=i;
+      const iFin=finishIndex(r.x,r.t,iImp), sl=(a)=>a.slice(i0,iFin+1);
+      return ILL.side({x:sl(r.x),lift:sl(r.lift),iTop:iTop-i0,iImp:iImp-i0,iFin:iFin-i0,liftImp:r.liftImp,rightHanded:r.rightHanded}); }
+    return ILL.samplePath(r,'正面からの撮影では、ヘッドの軌道（イン・アウト）は測れません（まっすぐの軌道を表示）','後方から（飛球線の後ろにスマホを置いて）撮ると測れます'); }
   const i0=Math.max(0,r.t.findIndex(t=>t>=r.tStart-0.05)), i1=Math.min(r.t.length-1,(r.phase.lastIndexOf('thru')+1)||r.t.length-1);
   const x=r.x.slice(i0,i1+1), y=r.y.slice(i0,i1+1), ph=r.phase.slice(i0,i1+1), t=r.t.slice(i0,i1+1);
   let iImp=0; t.forEach((v,i)=>{ if(Math.abs(v-r.tImp)<Math.abs(t[iImp]-r.tImp)) iImp=i; });
@@ -3269,7 +3361,7 @@ function ballSummary(r){
   const pt=r.trackBad?null:PUTT.pathType(r), bs=PUTT.ballSpeed(r);
   return {key:S.name+'|'+S.tStart.toFixed(3)+'|'+S.tEnd.toFixed(3), tStart:S.tStart, mode:r.mode, rightHanded:r.rightHanded, tempo:r.tempo, backTime:r.backTime, downTime:r.downTime, thruTime:r.thruTime,
     lenBack:r.lenBack, lenThru:r.lenThru, lenRatio:r.lenRatio, vImp:r.vImp, peakOff:r.peakOff, pathImp:r.pathImp, pathType:pt?pt.type:null,
-    thruCut:r.thruCut, trackBad:r.trackBad, hitOff:r.hitOff, faceImp:r.faceImp, contactH:r.contactH, liftImp:r.liftImp, attackImp:r.attackImp, total:PUTT.score(r).total, v0:bs?bs.v:null, headLen:r.headLen, la:r.la};
+    thruCut:r.thruCut, trackBad:r.trackBad, hitOff:r.hitOff, faceImp:r.faceImp, contactH:r.contactH, liftImp:r.liftImp, attackImp:r.attackImp, attackErr:r.attackErr, total:PUTT.score(r).total, v0:bs?bs.v:null, headLen:r.headLen, la:r.la};
 }
 function addToSession(r){
   const b=ballSummary(r); (S.resByKey=S.resByKey||{})[b.key]={res:r,tStart:S.tStart,tEnd:S.tEnd}; const i=S.session.findIndex(x=>x.key===b.key);
@@ -3339,27 +3431,27 @@ function renderSession(){
       +`<p style="font-size:14px;margin:0 0 10px">リズムのばらつき：${pts.length>1?`${Math.min(...pts).toFixed(2)}〜${Math.max(...pts).toFixed(2)}（差 ${spread.toFixed(2)}）。`+(spread<=0.3?'<b style="color:#1f7a4d">毎回ほぼ同じリズムで打てています。</b>':'<b style="color:#b26b00">球によってリズムが変わっています。毎回同じテンポを目指しましょう。</b>'):'—'}</p>`
       +(()=>{ const sc=PUTT.score(A); return sc.items.length?`<h2 style="margin:12px 0 8px">平均の得点</h2><div class="ill">${ILL.score(sc)}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">${L.length}球の平均の値から計算した得点です（1球ずつの総合点の平均は ${f0(avg('total'))}点）。</p>`:''; })()
       +`<h2 style="margin:4px 0 8px">平均のリズム</h2><div class="ill">${ILL.tempo(A)}</div>`
-      +`<h2 style="margin:12px 0 8px">平均の振り幅</h2><div class="ill">${A.lenBack==null?NA_TRACK('振り幅').replace('この球は','どの球も'):ILL.length({lenBack:A.lenBack,lenThru:A.lenThru,lenRatio:A.lenRatio,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,note:`（${nL}球の平均）`})}</div>`;
+      +`<h2 style="margin:12px 0 8px">平均の振り幅</h2><div class="ill">${A.lenBack==null?NA_TRACK('振り幅',A).replace('この球は','どの球も'):ILL.length({lenBack:A.lenBack,lenThru:A.lenThru,lenRatio:A.lenRatio,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,note:`（${nL}球の平均）`})}</div>`;
     // 平均のヘッド軌道・フェースの向き・転がる距離（1球ずつの結果と同じ図）
     const R=L.map(b=>S.resByKey&&S.resByKey[b.key]&&S.resByKey[b.key].res).filter(Boolean);
     const r0=R[0]||{};
     const okPath=R.filter(r=>r.mode!=='face'&&!r.trackBad&&!(PUTT.bad(r)||{}).path);
     const tr=avgTrajectory(okPath);
     g+=`<h2 style="margin:12px 0 8px">平均のヘッド軌道（真上から見た図）</h2><div class="ill" id="sessTraj">`
-      +(r0.mode==='face'?ILL.na('ヘッドの軌道','正面からの撮影では、ヘッドの軌道（イン・アウト）は測れません','後方から（飛球線の後ろにスマホを置いて）撮ると測れます')
+      +(r0.mode==='face'?ILL.samplePath(r0,'正面からの撮影では、ヘッドの軌道（イン・アウト）は測れません（まっすぐの軌道を表示）','後方から（飛球線の後ろにスマホを置いて）撮ると測れます')
         :tr?ILL.path({...tr,pathImp:A.pathImp,faceImp:A.faceImp,faceIsEst:r0.faceIsEst,startDir:null,pathType:most('pathType'),rightHanded:r0.rightHanded,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,ballX:r0.ballX,headLen:A.headLen||r0.headLen})
-        :ILL.na('ヘッドの軌道','平均の軌道を描ける球がありません','軌道が測れた球がありませんでした'))
-      +`</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">${okPath.length}球の軌道を、前後の位置ごとに横のずれを平均して1本にしています。軌道の型は一番多かったもの（${most('pathType')}）。</p>`;
+        :ILL.samplePath(r0,'平均の軌道を描ける球がありません（まっすぐの軌道を表示）','ヘッドの追跡が乱れて、軌道が測れた球がありませんでした'))
+      +`</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">${tr?'':'（見本）'}${okPath.length}球の軌道を、前後の位置ごとに横のずれを平均して1本にしています。軌道の型は一番多かったもの（${most('pathType')}）。</p>`;
     g+=`<h2 style="margin:12px 0 8px">平均のインパクトのフェースの向き</h2><div class="ill">${ILL.faceDir({mode:r0.mode,faceImp:A.faceImp,pathImp:A.pathImp,faceIsEst:r0.faceIsEst,rightHanded:r0.rightHanded})}</div>`;
     const v0a=avg('v0');
     g+=`<h2 style="margin:12px 0 8px">平均の転がる距離</h2>`+(v0a?`<div class="ill">${ILL.distance({d:PUTT.distance(v0a,st),stimp:st,marks:[7,9,11,13].map(s=>({d:PUTT.distance(v0a,s),label:`${s}ft`,sel:s===st}))})}</div>${distTableHTML(v0a,st,`${L.length}球の平均の強さで転がる距離`)}`
-      +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">打ち出しの速さの平均 約${v0a.toFixed(2)}m/s から計算。平らなグリーンでの目安です。</p>`:'<p>打ち出しの速さが測れた球がないため、計算できませんでした。</p>');
+      +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">打ち出しの速さの平均 約${v0a.toFixed(2)}m/s から計算。平らなグリーンでの目安です。</p>`:`<div class="ill">${ILL.sample(ILL.distance({d:PUTT.distance(PUTT.STIMP_V,st),stimp:st,marks:[7,9,11,13].map(q=>({d:PUTT.distance(PUTT.STIMP_V,q),label:`${q}ft`,sel:q===st}))}),'打ち出しの速さが測れた球がありません（見本：1.83m/sで転がした時の距離）','正面から撮ると、ボールの転がる速さから距離を計算できます')}</div>`);
     // 打点：それぞれの球（番号）と平均（★）を同じ図に
     const hitsA=L.map(b=>({v:b.hitOff,h:b.contactH,label:no(b)})).filter(x=>x.v!=null&&isFinite(x.v));
     const bh=L.find(b=>b.headLen)||{};
-    g+=`<h2 style="margin:12px 0 8px">打点（それぞれの球と平均）</h2><div class="ill">${ILL.face({headLen:bh.headLen,la:bh.la,hits:hitsA,rightHanded:bh.rightHanded})}</div>`
-      +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">数字＝その球の打点、★＝${hitsA.length}球の平均の打点。`+hitsA.map(h=>`${h.label}球目 ${h.v>0?'+':''}${h.v.toFixed(1)}mm`).join('／')+`</p>`;
-    g+=`<h2 style="margin:12px 0 8px">平均の入射角（アッパー／ダウンブロー）</h2>`+(A.attackImp!=null&&isFinite(A.attackImp)?`<div class="ill">${ILL.attack({attack:A.attackImp,liftImp:avg('liftImp'),lowConf:true})}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">スロー撮影の球の平均です。</p>`:'<p>30〜60fpsの動画では誤差が±10°前後になるため、入射角は表示しません。スマホの「スロー（120fps以上）」で撮ると測れます。</p>');
+    g+=`<h2 style="margin:12px 0 8px">打点（それぞれの球と平均）</h2><div class="ill">${hitsA.length?ILL.face({headLen:bh.headLen,la:bh.la,hits:hitsA,rightHanded:bh.rightHanded}):ILL.face({headLen:bh.headLen,la:bh.la,rightHanded:bh.rightHanded,contactH:avg('contactH')})}</div>`
+      +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">`+(hitsA.length?`数字＝その球の打点、★＝${hitsA.length}球の平均の打点。`:(avg('contactH')!=null?'上下の打点（平均）です。':''))+hitsA.map(h=>`${h.label}球目 ${h.v>0?'+':''}${h.v.toFixed(1)}mm`).join('／')+`</p>`;
+    g+=`<h2 style="margin:12px 0 8px">平均の入射角（アッパー／ダウンブロー）</h2>`+(A.attackImp!=null&&isFinite(A.attackImp)?`<div class="ill">${ILL.attack({attack:A.attackImp,liftImp:avg('liftImp'),lowConf:true,err:avg('attackErr')})}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">入射角が測れた球の平均です（参考値）。</p>`:`<div class="ill">${ILL.attack({mode:r0.mode})}</div>`);
     $('sessAvg').innerHTML=g; if($('sessTraj')) ILL.watch($('sessTraj')); } else $('sessAvg').innerHTML='';
   drawBallTabs(S.res?S.session.findIndex(x=>x.key===ballSummary(S.res).key)+1:0);
   const hits=L.map(b=>({v:b.hitOff,h:b.contactH,label:no(b)})).filter(x=>x.v!=null&&isFinite(x.v));
@@ -3418,11 +3510,11 @@ function ballReportHTML(r,i,b){
     +sec('数値',nums)
     +(sc.items.length?sec('得点',ILL.score(sc)):'')
     +sec('リズム',ILL.tempo(r))
-    +sec('振り幅',r.trackBad?NA_TRACK('振り幅'):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime}))
+    +sec('振り幅',r.trackBad?NA_TRACK('振り幅',r):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime}))
     +sec('ヘッドの軌道（真上から見た図）',trajSVG(r))
     +sec('インパクトのフェースの向き',ILL.faceDir({mode:r.mode,faceImp:r.faceImp,pathImp:r.pathImp,faceIsEst:r.faceIsEst,rightHanded:r.rightHanded}))
     +sec('打点',ILL.face({rightHanded:r.rightHanded,headLen:r.headLen,la:r.la,hitOff:r.hitOff,addrOff:r.addrOff,contactH:r.contactH,liftImp:r.liftImp}))
-    +sec('転がる距離',bs?ILL.distance({d:dist,stimp:st,marks:[7,9,11,13].map(s=>({d:PUTT.distance(bs.v,s),label:`${s}ft`,sel:s===st}))})+distTableHTML(bs.v,st):'<p>ヘッドスピードが測れなかったため、計算できませんでした。</p>')
+    +sec('転がる距離',bs?ILL.distance({d:dist,stimp:st,marks:[7,9,11,13].map(s=>({d:PUTT.distance(bs.v,s),label:`${s}ft`,sel:s===st}))})+distTableHTML(bs.v,st):ILL.sample(ILL.distance({d:PUTT.distance(PUTT.STIMP_V,st),stimp:st,marks:[7,9,11,13].map(q=>({d:PUTT.distance(PUTT.STIMP_V,q),label:`${q}ft`,sel:q===st}))}),'この球は速さが測れませんでした（見本：1.83m/sで転がした時の距離）','正面から撮ると、ボールの転がる速さから距離を計算できます'))
     +'</section>';
 }
 $('bReport').onclick=()=>{
@@ -3471,7 +3563,7 @@ function showDistAndOverall(){
     // グリーンの速さごとの一覧（何フィートのグリーンで何m転がるか）
     $('distTable').innerHTML=distTableHTML(bs.v,st);
     $('distNote').innerHTML=`打ち出しの速さ 約${bs.v.toFixed(2)}m/s（${bs.src}${bs.loss<1?`、芯を外した分 ${Math.round((1-bs.loss)*100)}% 弱め`:''}）。平らなグリーンでの計算です。上り・下りや芝目で変わります。`+(r.fpsReal<100?' 30〜60fpsの動画では、距離は ±2〜3割の目安です。':'')+(r.mode==='behind'&&!r.distKnown?' 「スマホのレンズ〜ボールの距離」を入れると、スピードと距離が正確になります。':'');
-  } else { $('cDist').innerHTML=''; $('distTable').innerHTML=''; $('distNote').textContent='この球は速さが測れなかったため、距離は表示しません（正面からの撮影なら、ボールの転がる速さから計算できます）。'; }
+  } else { $('cDist').innerHTML=ILL.sample(ILL.distance({d:PUTT.distance(PUTT.STIMP_V,st),stimp:st,marks:[7,9,11,13].map(q=>({d:PUTT.distance(PUTT.STIMP_V,q),label:`${q}ft`,sel:q===st}))}),'この球は速さが測れませんでした（見本：1.83m/sで転がした時の距離）','正面から撮ると、ボールの転がる速さから距離を計算できます'); $('distTable').innerHTML=''; $('distNote').textContent='この球は速さが測れなかったため、距離は表示しません（正面からの撮影なら、ボールの転がる速さから計算できます）。'; }
   const sc=PUTT.score(r); $('cScore').innerHTML=sc.items.length?ILL.score(sc):'';
   const o=PUTT.overall({...r,pt:r.trackBad?null:PUTT.pathType(r),dist},st);
   const bad=Object.values(PUTT.bad({...r,headLen:r.headLen}));
