@@ -285,7 +285,7 @@ th{color:var(--sub);font-weight:600}
   <div id="qualityBox"></div>
 
   <div class="card" style="margin-top:12px"><h2>リズム（タイミング）</h2><div class="ill" id="cTempo"></div></div>
-  <div class="card" style="margin-top:12px"><h2>振り幅（正面から見た図）</h2><div class="ill" id="cLen"></div></div>
+  <div class="card" id="cardLen" style="margin-top:12px"><h2>振り幅（正面から見た図）</h2><div class="ill" id="cLen"></div></div>
 
   <div class="grid2">
     <div class="card" id="cardHit"><h2>フェースのどこに当たったか</h2><div class="ill" id="cHit"></div>
@@ -2484,7 +2484,8 @@ function showResults(){
   const r=S.res; $('results').hidden=false;
   $('resName').textContent=`— ${S.name}`;
   const top=r.mode!=='face';
-  $('cardFaceT').style.display=top?'':'none'; $('cardHit').style.display=''; $('cardTraj').style.display='';
+  $('cardFaceT').style.display=top?'':'none';
+  { const sh=shownItems(r); $('cardHit').style.display=sh.hit?'':'none'; $('cardTraj').style.display=sh.traj?'':'none'; $('cardLen').style.display=sh.len?'':'none'; $('cardFace').style.display=sh.face?'':'none'; $('cardAttack').style.display=sh.attack?'':'none'; }
   $('cardTraj').querySelector('h2').textContent=r.mode==='face'&&r.lift&&r.liftImp!=null&&!r.trackBad?'ヘッドの高さの動き（正面＝横から見た図）':'ヘッドの軌道（真上から見た図）';
   $('trajView').textContent=r.mode==='face'&&r.lift&&r.liftImp!=null&&!r.trackBad?'カメラから見た横向きの図（高さは拡大）':'あなたの目線で上から見た図（体が手前）';
   if(r.mode==='behind') $('cardFaceT').style.display='none';
@@ -2521,7 +2522,7 @@ function showResults(){
   }
   if(r.attackImp!=null) M.push({k:'入射角',v:`${sgn(r.attackImp)}<small>°</small>`,d:`${PUTT.attackLabel(r.attackImp)}（＋＝上向き）目安 0〜+3°${r.attackLowConf?`　※参考値 ±${f0(r.attackErr)}°`:''}`,g:r.attackLowConf?'':r.attackImp>=0&&r.attackImp<=3?'good':r.attackImp>=-1&&r.attackImp<=5?'warn':'bad'});
   if(!top&&r.contactH!=null) M.push({k:'打点の高さ（フェースの下から）',v:`${f0(r.contactH)}<small>mm</small>`,d:`インパクトでヘッドが ${f0(Math.max(0,r.liftImp))}mm 浮いていた（目安±3〜5mm）`});
-  $('metrics').innerHTML=M.map(m=>`<div class="metric" data-g="${m.g||''}"><div class="k">${m.k}</div><div class="v">${m.v}</div><div class="d">${m.d||''}</div></div>`).join('');
+  $('metrics').innerHTML=M.filter(m=>!/^(—|NaN|[+−-]?—)/.test(String(m.v))).map(m=>`<div class="metric" data-g="${m.g||''}"><div class="k">${m.k}</div><div class="v">${m.v}</div><div class="d">${m.d||''}</div></div>`).join('');
   $('qualityBox').innerHTML=r.flags.length?`<div class="warnbox" style="margin-bottom:10px"><b>精度についての注意</b><ul style="margin:4px 0;padding-left:18px">${r.flags.map(f=>`<li>${f}</li>`).join('')}</ul></div>`:'';
   // 診断
   const D=[];
@@ -3319,6 +3320,14 @@ const PUTT={
 };
 // ===== ILLUSTRATIONS END =====
 
+// 撮り方ごとに出す項目。
+//  後方：打点・軌道・転がる距離・リズムはいつも（測れない時は見本の図）。振り幅・入射角・フェースの向きは測れた時だけ。
+//  正面：振り幅・リズム・入射角・転がる距離・フェースの向きはいつも（測れない時は見本の図）。打点・ヘッドの高さの図は測れた時だけ。
+function shownItems(r){
+  const ok=v=>v!=null&&isFinite(v);
+  if(r.mode==='face') return {len:true,attack:true,face:true,dist:true,hit:ok(r.hitOff)||ok(r.contactH),traj:!!(r.lift&&ok(r.liftImp)&&!r.trackBad)};
+  return {hit:true,traj:true,dist:true,len:!r.trackBad&&ok(r.lenBack),attack:ok(r.attackImp),face:ok(r.faceImp)};
+}
 const NA_TRACK=(t,r)=>t==='振り幅'?ILL.sample(ILL.length({lenBack:110,lenThru:125,lenRatio:125/110,backTime:r&&r.backTime,downTime:r&&r.downTime,thruTime:r&&r.thruTime,note:'（見本）'}),'この球はヘッドの追跡が乱れたため、振り幅は測れませんでした（理想の 1：1.1 を表示）','時間（リズム）は測れています。振り幅は正面からの撮影が正確です')
   :ILL.samplePath(r||{},'この球はヘッドの追跡が乱れたため、軌道は測れませんでした（まっすぐの軌道を表示）','振り幅と打点の高さは正面から、軌道は後方から撮ると測れます');
 function drawLen(){ const r=S.res; $('cLen').innerHTML=r.trackBad?NA_TRACK('振り幅',r):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime,note:r.mode==='behind'?'（後方撮影はフォローが長めに出ることがあります）':''}); }
@@ -3426,32 +3435,33 @@ function renderSession(){
     const A={tempo:avg('tempo'),backTime:avg('backTime'),downTime:avg('downTime'),thruTime:avg('thruTime'),lenBack:avg('lenBack'),lenThru:avg('lenThru'),lenRatio:avg('lenRatio'),
       peakOff:avg('peakOff'),pathImp:avg('pathImp'),faceImp:avg('faceImp'),hitOff:avg('hitOff'),contactH:avg('contactH'),attackImp:avg('attackImp'),attackLowConf:true,headLen:avg('headLen')};
     const nL=L.filter(b=>isFinite(b.lenBack)&&b.lenBack!=null).length;
+    const r0m=(L[0]&&L[0].mode)||'face';
     const pts=L.map(b=>b.tempo).filter(v=>v!=null&&isFinite(v)), spread=pts.length>1?Math.max(...pts)-Math.min(...pts):0;
     g+='</div>'+`<h2 style="margin:4px 0 8px">${L.length}球の平均の総評</h2>`+PUTT.verdictHTML(A)
       +`<p style="font-size:14px;margin:0 0 10px">リズムのばらつき：${pts.length>1?`${Math.min(...pts).toFixed(2)}〜${Math.max(...pts).toFixed(2)}（差 ${spread.toFixed(2)}）。`+(spread<=0.3?'<b style="color:#1f7a4d">毎回ほぼ同じリズムで打てています。</b>':'<b style="color:#b26b00">球によってリズムが変わっています。毎回同じテンポを目指しましょう。</b>'):'—'}</p>`
       +(()=>{ const sc=PUTT.score(A); return sc.items.length?`<h2 style="margin:12px 0 8px">平均の得点</h2><div class="ill">${ILL.score(sc)}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">${L.length}球の平均の値から計算した得点です（1球ずつの総合点の平均は ${f0(avg('total'))}点）。</p>`:''; })()
       +`<h2 style="margin:4px 0 8px">平均のリズム</h2><div class="ill">${ILL.tempo(A)}</div>`
-      +`<h2 style="margin:12px 0 8px">平均の振り幅</h2><div class="ill">${A.lenBack==null?NA_TRACK('振り幅',A).replace('この球は','どの球も'):ILL.length({lenBack:A.lenBack,lenThru:A.lenThru,lenRatio:A.lenRatio,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,note:`（${nL}球の平均）`})}</div>`;
+      +(r0m==='behind'&&A.lenBack==null?'':`<h2 style="margin:12px 0 8px">平均の振り幅</h2><div class="ill">${A.lenBack==null?NA_TRACK('振り幅',A).replace('この球は','どの球も'):ILL.length({lenBack:A.lenBack,lenThru:A.lenThru,lenRatio:A.lenRatio,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,note:`（${nL}球の平均）`})}</div>`);
     // 平均のヘッド軌道・フェースの向き・転がる距離（1球ずつの結果と同じ図）
     const R=L.map(b=>S.resByKey&&S.resByKey[b.key]&&S.resByKey[b.key].res).filter(Boolean);
     const r0=R[0]||{};
     const okPath=R.filter(r=>r.mode!=='face'&&!r.trackBad&&!(PUTT.bad(r)||{}).path);
     const tr=avgTrajectory(okPath);
-    g+=`<h2 style="margin:12px 0 8px">平均のヘッド軌道（真上から見た図）</h2><div class="ill" id="sessTraj">`
+    if(r0.mode!=='face') g+=`<h2 style="margin:12px 0 8px">平均のヘッド軌道（真上から見た図）</h2><div class="ill" id="sessTraj">`
       +(r0.mode==='face'?ILL.samplePath(r0,'正面からの撮影では、ヘッドの軌道（イン・アウト）は測れません（まっすぐの軌道を表示）','後方から（飛球線の後ろにスマホを置いて）撮ると測れます')
         :tr?ILL.path({...tr,pathImp:A.pathImp,faceImp:A.faceImp,faceIsEst:r0.faceIsEst,startDir:null,pathType:most('pathType'),rightHanded:r0.rightHanded,backTime:A.backTime,downTime:A.downTime,thruTime:A.thruTime,ballX:r0.ballX,headLen:A.headLen||r0.headLen})
         :ILL.samplePath(r0,'平均の軌道を描ける球がありません（まっすぐの軌道を表示）','ヘッドの追跡が乱れて、軌道が測れた球がありませんでした'))
       +`</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">${tr?'':'（見本）'}${okPath.length}球の軌道を、前後の位置ごとに横のずれを平均して1本にしています。軌道の型は一番多かったもの（${most('pathType')}）。</p>`;
-    g+=`<h2 style="margin:12px 0 8px">平均のインパクトのフェースの向き</h2><div class="ill">${ILL.faceDir({mode:r0.mode,faceImp:A.faceImp,pathImp:A.pathImp,faceIsEst:r0.faceIsEst,rightHanded:r0.rightHanded})}</div>`;
+    if(r0.mode==='face'||(A.faceImp!=null&&isFinite(A.faceImp))) g+=`<h2 style="margin:12px 0 8px">平均のインパクトのフェースの向き</h2><div class="ill">${ILL.faceDir({mode:r0.mode,faceImp:A.faceImp,pathImp:A.pathImp,faceIsEst:r0.faceIsEst,rightHanded:r0.rightHanded})}</div>`;
     const v0a=avg('v0');
     g+=`<h2 style="margin:12px 0 8px">平均の転がる距離</h2>`+(v0a?`<div class="ill">${ILL.distance({d:PUTT.distance(v0a,st),stimp:st,marks:[7,9,11,13].map(s=>({d:PUTT.distance(v0a,s),label:`${s}ft`,sel:s===st}))})}</div>${distTableHTML(v0a,st,`${L.length}球の平均の強さで転がる距離`)}`
       +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">打ち出しの速さの平均 約${v0a.toFixed(2)}m/s から計算。平らなグリーンでの目安です。</p>`:`<div class="ill">${ILL.sample(ILL.distance({d:PUTT.distance(PUTT.STIMP_V,st),stimp:st,marks:[7,9,11,13].map(q=>({d:PUTT.distance(PUTT.STIMP_V,q),label:`${q}ft`,sel:q===st}))}),'打ち出しの速さが測れた球がありません（見本：1.83m/sで転がした時の距離）','正面から撮ると、ボールの転がる速さから距離を計算できます')}</div>`);
     // 打点：それぞれの球（番号）と平均（★）を同じ図に
     const hitsA=L.map(b=>({v:b.hitOff,h:b.contactH,label:no(b)})).filter(x=>x.v!=null&&isFinite(x.v));
     const bh=L.find(b=>b.headLen)||{};
-    g+=`<h2 style="margin:12px 0 8px">打点（それぞれの球と平均）</h2><div class="ill">${hitsA.length?ILL.face({headLen:bh.headLen,la:bh.la,hits:hitsA,rightHanded:bh.rightHanded}):ILL.face({headLen:bh.headLen,la:bh.la,rightHanded:bh.rightHanded,contactH:avg('contactH')})}</div>`
+    if(r0.mode!=='face'||hitsA.length||avg('contactH')!=null) g+=`<h2 style="margin:12px 0 8px">打点（それぞれの球と平均）</h2><div class="ill">${hitsA.length?ILL.face({headLen:bh.headLen,la:bh.la,hits:hitsA,rightHanded:bh.rightHanded}):ILL.face({headLen:bh.headLen,la:bh.la,rightHanded:bh.rightHanded,contactH:avg('contactH')})}</div>`
       +`<p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">`+(hitsA.length?`数字＝その球の打点、★＝${hitsA.length}球の平均の打点。`:(avg('contactH')!=null?'上下の打点（平均）です。':''))+hitsA.map(h=>`${h.label}球目 ${h.v>0?'+':''}${h.v.toFixed(1)}mm`).join('／')+`</p>`;
-    g+=`<h2 style="margin:12px 0 8px">平均の入射角（アッパー／ダウンブロー）</h2>`+(A.attackImp!=null&&isFinite(A.attackImp)?`<div class="ill">${ILL.attack({attack:A.attackImp,liftImp:avg('liftImp'),lowConf:true,err:avg('attackErr')})}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">入射角が測れた球の平均です（参考値）。</p>`:`<div class="ill">${ILL.attack({mode:r0.mode})}</div>`);
+    if(r0.mode==='face'||(A.attackImp!=null&&isFinite(A.attackImp))) g+=`<h2 style="margin:12px 0 8px">平均の入射角（アッパー／ダウンブロー）</h2>`+(A.attackImp!=null&&isFinite(A.attackImp)?`<div class="ill">${ILL.attack({attack:A.attackImp,liftImp:avg('liftImp'),lowConf:true,err:avg('attackErr')})}</div><p style="font-size:12.5px;color:var(--sub);margin:4px 0 10px">入射角が測れた球の平均です（参考値）。</p>`:`<div class="ill">${ILL.attack({mode:r0.mode})}</div>`);
     $('sessAvg').innerHTML=g; if($('sessTraj')) ILL.watch($('sessTraj')); } else $('sessAvg').innerHTML='';
   drawBallTabs(S.res?S.session.findIndex(x=>x.key===ballSummary(S.res).key)+1:0);
   const hits=L.map(b=>({v:b.hitOff,h:b.contactH,label:no(b)})).filter(x=>x.v!=null&&isFinite(x.v));
@@ -3503,17 +3513,18 @@ function ballReportHTML(r,i,b){
     +row('ヘッド軌道',`${((r.trackBad?null:PUTT.pathType(r))||{}).type||'—'}（インパクト ${sgn(r.pathImp)}°）`)+row('フェースの向き',r.faceImp==null?'測れず':`${sgn(r.faceImp)}°${lrW(r.faceImp)}${r.faceIsEst?'（推定）':''}`)
     +row('打点（芯から）',r.hitOff==null?'—':`${sgn(r.hitOff)} mm（＋＝トウ寄り）`)+row('インパクト時ヘッドスピード',r.vImp==null?'—':`${f2(r.vImp/1000)} m/s`)
     +row(`転がる距離（${st}フィート）`,dist==null?'—':`約 ${dist.toFixed(1)} m`)+'</table>';
-  const sec=(t,body)=>`<div class="rp-card"><h3>${t}</h3>${body}</div>`;
+  const sec=(t,body)=>`<div class="rp-card"><h3>${t}</h3>${body}</div>`, SH=shownItems(r);
   return `<section class="rp-ball"><h2>${i}球目 <small>（動画の ${r?((b&&b.tStart)||0).toFixed(2):''}秒〜）</small></h2>`
     +(bad.length?`<div class="rp-warn">⚠ この球の解析はうまくいっていない可能性があります（${bad.join('・')}）。この項目の値は参考にしないでください。</div>`:'')
     +sec('総評',PUTT.verdictHTML({...r,headLen:r.headLen})+`<p>${o.summary}</p><p><b>${o.advice}</b></p>`+(o.more.length?`<p class="rp-sub">ほかに：${o.more.join('。')}。</p>`:''))
     +sec('数値',nums)
     +(sc.items.length?sec('得点',ILL.score(sc)):'')
     +sec('リズム',ILL.tempo(r))
-    +sec('振り幅',r.trackBad?NA_TRACK('振り幅',r):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime}))
-    +sec('ヘッドの軌道（真上から見た図）',trajSVG(r))
-    +sec('インパクトのフェースの向き',ILL.faceDir({mode:r.mode,faceImp:r.faceImp,pathImp:r.pathImp,faceIsEst:r.faceIsEst,rightHanded:r.rightHanded}))
-    +sec('打点',ILL.face({rightHanded:r.rightHanded,headLen:r.headLen,la:r.la,hitOff:r.hitOff,addrOff:r.addrOff,contactH:r.contactH,liftImp:r.liftImp}))
+    +(!SH.len?'':sec('振り幅',r.trackBad?NA_TRACK('振り幅',r):ILL.length({lenBack:r.lenBack,lenThru:r.lenThru,lenRatio:r.lenRatio,backTime:r.backTime,downTime:r.downTime,thruTime:r.thruTime})))
+    +(!SH.traj?'':sec(r.mode==='face'?'ヘッドの高さの動き（横から見た図）':'ヘッドの軌道（真上から見た図）',trajSVG(r)))
+    +(!SH.face?'':sec('インパクトのフェースの向き',ILL.faceDir({mode:r.mode,faceImp:r.faceImp,pathImp:r.pathImp,faceIsEst:r.faceIsEst,rightHanded:r.rightHanded})))
+    +(!SH.hit?'':sec('打点',ILL.face({rightHanded:r.rightHanded,headLen:r.headLen,la:r.la,hitOff:r.hitOff,addrOff:r.addrOff,contactH:r.contactH,liftImp:r.liftImp})))
+    +(!SH.attack?'':sec('入射角',ILL.attack({mode:r.mode,attack:r.attackImp,liftImp:r.liftImp,err:r.attackErr,lowConf:r.attackLowConf})))
     +sec('転がる距離',bs?ILL.distance({d:dist,stimp:st,marks:[7,9,11,13].map(s=>({d:PUTT.distance(bs.v,s),label:`${s}ft`,sel:s===st}))})+distTableHTML(bs.v,st):ILL.sample(ILL.distance({d:PUTT.distance(PUTT.STIMP_V,st),stimp:st,marks:[7,9,11,13].map(q=>({d:PUTT.distance(PUTT.STIMP_V,q),label:`${q}ft`,sel:q===st}))}),'この球は速さが測れませんでした（見本：1.83m/sで転がした時の距離）','正面から撮ると、ボールの転がる速さから距離を計算できます'))
     +'</section>';
 }
